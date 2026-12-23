@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Treetop Tag VR</title>
+<style>
+  body{margin:0;overflow:hidden;background:#101a33;font-family:system-ui,sans-serif;color:#fff}
+  #info{position:fixed;left:0;right:0;top:0;padding:14px;text-align:center;text-shadow:0 1px 4px #000}
+</style>
+</head>
+<body>
+<div id="info"><b>Treetop Tag</b><br>Open this page in the Quest browser and press Enter VR.<br>Push off the ground and trees with your hands. Right stick turns.</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { VRButton } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/webxr/VRButton.js/+esm';
+
+const V = THREE.Vector3;
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101a33);
+scene.fog = new THREE.Fog(0x101a33, 12, 45);
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 100);
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig, new THREE.HemisphereLight(0xcfe0ff, 0x445066, 2.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+sun.position.set(4, 10, 3);
+scene.add(sun);
+
+// ---------- map (every solid thing is a box) ----------
+const solids = [];
+const mats = {};
+const mat = c => mats[c] ||= new THREE.MeshLambertMaterial({ color: c });
+function mesh(geo, color, x, y, z, parent = scene) {
+  const m = new THREE.Mesh(geo, mat(color));
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+function solid(x, y, z, w, h, d, color) {
+  mesh(new THREE.BoxGeometry(w, h, d), color, x, y, z);
+  solids.push(new THREE.Box3(new V(x - w/2, y - h/2, z - d/2), new V(x + w/2, y + h/2, z + d/2)));
+}
+solid(0, -0.5, 0, 24, 1, 24, 0xe8f0ff);                       // snow ground
+[[0,-12,24,.6],[0,12,24,.6],[-12,0,.6,24],[12,0,.6,24]]
+  .forEach(([x,z,w,d]) => solid(x, 3, z, w, 6, d, 0x2b3d66)); // edge walls
+const trees = [[-4,-4],[4,-4],[-4,4],[4,4],[0,-8],[-8,0],[8,1]];
+for (const [x, z] of trees) {
+  solid(x, 2.5, z, .8, 5, .8, 0x6b4a32);
+  for (let i = 0; i < 3; i++) mesh(new THREE.ConeGeometry(1.6 - i*.35, 1.2, 7), 0x2f7a55, x, 5.2 + i*.7, z);
+}
+// decks, bridges and stepping logs
+solid(-4, 2, -4, 2.4, .3, 2.4, 0xa8744a);
+solid( 4, 2.6, -4, 2.4, .3, 2.4, 0xa8744a);
+solid( 4, 1.6, 4, 2.4, .3, 2.4, 0xa8744a);
+solid(-4, 3, 4, 2.4, .3, 2.4, 0xa8744a);
+solid( 0, 2.2, -4, 5.6, .2, .8, 0x8a5c3b);
+solid( 0, .35, 0, 1.6, .7, 1.6, 0x8a5c3b);
+solid( 1.8, .6, 2.2, 1, 1.2, 1, 0x8a5c3b);
+solid(-2, .45, 2, 1.4, .9, .7, 0x8a5c3b);
+
+const snowGeo = new THREE.BufferGeometry();
+const flakes = new Float32Array(900);
+for (let i = 0; i < 900; i += 3) flakes.set([Math.random()*24-12, Math.random()*8, Math.random()*24-12], i);
+snowGeo.setAttribute('position', new THREE.BufferAttribute(flakes, 3));
+scene.add(new THREE.Points(snowGeo, new THREE.PointsMaterial({ color: 0xffffff, size: .04 })));
+
+// ---------- robot squirrel ----------
+const bot = new THREE.Group();
+const body = mesh(new THREE.BoxGeometry(.32, .36, .28), 0xd9822b, 0, 0, 0, bot);
+mesh(new THREE.BoxGeometry(.26, .22, .24), 0xd9822b, 0, .3, .03, bot);
+for (const s of [-1, 1]) {
+  mesh(new THREE.SphereGeometry(.035), 0x40e0ff, s*.07, .33, .16, bot);
+  mesh(new THREE.ConeGeometry(.05, .12, 4), 0x8a4b18, s*.09, .47, 0, bot);
+}
+mesh(new THREE.CapsuleGeometry(.11, .4, 3, 8), 0xf2b35c, 0, .2, -.26, bot).rotation.x = -.35;
+scene.add(bot);
+const perches = [[0,.9,0],[-4,2.4,-3.2],[4,3,-3.2],[4,2,3.2],[-4,3.4,3.2],[0,2.5,-4],
+  [6,.25,6],[-7,.25,7],[8,.25,-7],[-8,.25,-7],[0,.25,7],[1.8,1.4,2.2],[-2,1.1,2]].map(p => new V(...p));
+bot.position.copy(perches[6]);
+const hop = { from: bot.position.clone(), to: bot.position.clone(), t: 1, dur: 1, rest: 0 };
+let playerIsIt = true, cooldown = 3, tags = 0, caught = 0;
+
+function moveBot(dt, head) {
+  if (hop.t >= 1) {
+    if ((hop.rest -= dt) > 0) return;
+    hop.from.copy(bot.position);
+    if (playerIsIt) {            // flee: a nearby-ish perch that is far from you
+      const options = perches.filter(p => p.distanceTo(bot.position) > 1 && p.distanceTo(bot.position) < 8);
+      options.sort((a, b) => b.distanceTo(head) - a.distanceTo(head));
+      hop.to.copy(options[Math.floor(Math.random() * Math.min(3, options.length))] || perches[0]);
+    } else {                     // chase
+      const step = head.clone().sub(bot.position).clampLength(0, 2.5);
+      hop.to.copy(bot.position).add(step);
+      hop.to.y = Math.max(.25, hop.to.y);
+    }
+    hop.dur = Math.max(.35, hop.from.distanceTo(hop.to) / (playerIsIt ? 3.5 : 2.4));
+    hop.t = 0;
+    hop.rest = playerIsIt ? .8 : .25;
+    bot.lookAt(hop.to.x, bot.position.y, hop.to.z);
+  }
+  hop.t = Math.min(1, hop.t + dt / hop.dur);
+  bot.position.lerpVectors(hop.from, hop.to, hop.t);
+  bot.position.y += Math.sin(hop.t * Math.PI) * .9;
+}
+
+// ---------- sign ----------
+const canvas = Object.assign(document.createElement('canvas'), { width: 1024, height: 384 });
+const ctx = canvas.getContext('2d');
+const signTex = new THREE.CanvasTexture(canvas);
+const sign = new THREE.Mesh(new THREE.PlaneGeometry(4, 1.5), new THREE.MeshBasicMaterial({ map: signTex, fog: false }));
+sign.position.set(0, 3.6, -7.4);
+scene.add(sign);
+function drawSign() {
+  ctx.fillStyle = '#18264a'; ctx.fillRect(0, 0, 1024, 384);
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+  ctx.font = 'bold 90px sans-serif';
+  ctx.fillText(playerIsIt ? "YOU'RE IT!" : 'RUN AWAY!', 512, 140);
+  ctx.font = '55px sans-serif';
+  ctx.fillText(`Your tags: ${tags}    Bot tags: ${caught}`, 512, 280);
+  signTex.needsUpdate = true;
+}
+drawSign();
+
+// ---------- hands and movement ----------
+const HAND_R = .07, BODY_R = .22, MAX_SPEED = 6.5;
+const hands = [0, 1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i);
+  const ctl = renderer.xr.getController(i);
+  const h = { grip, source: null, anchor: null, normal: new V() };
+  ctl.addEventListener('connected', e => h.source = e.data);
+  ctl.addEventListener('disconnected', () => { h.source = null; h.anchor = null; });
+  h.ball = mesh(new THREE.SphereGeometry(HAND_R, 12, 8), 0xd9822b, 0, 0, 0);
+  h.ball.visible = false;
+  rig.add(grip, ctl);
+  return h;
+});
+const vel = new V(), history = [];
+let wasTouching = false, turnReady = true;
+
+// pushes sphere centre p out of all solids; returns the surface normal if it touched
+function pushOut(p, r) {
+  let hit = null;
+  for (const b of solids) {
+    const c = b.clampPoint(p, new V());
+    const d = p.distanceTo(c);
+    if (d >= r) continue;
+    let n;
+    if (d > 1e-6) n = p.clone().sub(c).divideScalar(d);
+    else {                                   // centre is inside: exit by nearest face
+      let best = Infinity;
+      for (const a of ['x', 'y', 'z']) for (const [face, s] of [[b.min[a], -1], [b.max[a], 1]]) {
+        const depth = Math.abs(p[a] - face);
+        if (depth < best) { best = depth; n = new V(); n[a] = s; c.copy(p); c[a] = face; }
+      }
+    }
+    p.copy(c).addScaledVector(n, r);
+    hit = n;
+  }
+  return hit;
+}
+
+function reset() {
+  rig.position.set(0, 0, 5);
+  vel.set(0, 0, 0); history.length = 0;
+  hands.forEach(h => h.anchor = null);
+}
+reset();
+renderer.xr.addEventListener('sessionstart', () => { reset(); document.getElementById('info').hidden = true; });
+renderer.xr.addEventListener('sessionend', () => document.getElementById('info').hidden = false);
+
+const toWorld = local => local.clone().applyQuaternion(rig.quaternion).add(rig.position);
+
+function snapTurn(headLocal) {
+  const x = hands.find(h => h.source?.handedness === 'right')?.source.gamepad?.axes[2] || 0;
+  if (Math.abs(x) < .3) turnReady = true;
+  if (Math.abs(x) < .7 || !turnReady) return;
+  turnReady = false;
+  const before = toWorld(headLocal);
+  rig.rotation.y -= Math.sign(x) * Math.PI / 4;
+  rig.position.add(before.sub(toWorld(headLocal)));
+  hands.forEach(h => h.anchor = null);
+}
+
+function movePlayer(dt, headLocal) {
+  const move = new V();
+  let touching = 0;
+  for (const h of hands) {
+    if (!h.source || !h.grip.visible) { h.anchor = null; continue; }
+    const p = toWorld(h.grip.position);
+    if (h.anchor) {
+      const off = p.clone().sub(h.anchor);
+      if (off.dot(h.normal) > .004 || off.length() > .5) h.anchor = null;   // let go
+      else { move.sub(off); touching++; }
+    }
+    if (!h.anchor) {
+      const surface = p.clone();
+      const n = pushOut(surface, HAND_R);
+      if (n) {
+        h.anchor = surface; h.normal.copy(n);
+        move.add(surface.clone().sub(p)); touching++;
+        h.source.gamepad?.hapticActuators?.[0]?.pulse(.5, 30);
+      }
+    }
+  }
+  if (touching) {
+    move.divideScalar(touching);
+    rig.position.add(move);
+    history.push(move.divideScalar(dt));
+    if (history.length > 6) history.shift();
+    vel.set(0, 0, 0);
+  } else {
+    if (wasTouching && history.length) {     // fling with your recent push speed
+      history.forEach(v => vel.add(v));
+      vel.divideScalar(history.length).multiplyScalar(1.2).clampLength(0, MAX_SPEED);
+      history.length = 0;
+    }
+    vel.y -= 9.8 * dt;
+    rig.position.addScaledVector(vel, dt);
+  }
+  wasTouching = touching > 0;
+
+  // keep head and body out of solids
+  for (const [drop, r] of [[0, .15], [.35, BODY_R]]) {
+    const p = toWorld(headLocal); p.y -= drop;
+    const q = p.clone();
+    const n = pushOut(q, r);
+    if (n) {
+      rig.position.add(q.sub(p));
+      const into = vel.dot(n);
+      if (into < 0) vel.addScaledVector(n, -into);
+      if (n.y > .7) vel.multiplyScalar(.85);
+    }
+  }
+  // drawn hands stop at surfaces
+  for (const h of hands) {
+    h.ball.visible = !!h.source && h.grip.visible;
+    h.ball.position.copy(h.anchor || toWorld(h.grip.position));
+  }
+  if (rig.position.y < -8) reset();
+}
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop((time, frame) => {
+  const dt = Math.min(clock.getDelta(), 1/40);
+  for (let i = 1; i < 900; i += 3) { flakes[i] -= dt * .5; if (flakes[i] < 0) flakes[i] = 8; }
+  snowGeo.attributes.position.needsUpdate = true;
+
+  const pose = frame && frame.getViewerPose(renderer.xr.getReferenceSpace());
+  if (pose && dt > 0) {
+    const t = pose.transform.position;
+    const headLocal = new V(t.x, t.y, t.z);
+    snapTurn(headLocal);
+    movePlayer(dt, headLocal);
+    const head = toWorld(headLocal);
+    cooldown -= dt;
+    if (cooldown <= 0 || playerIsIt) moveBot(dt, head);
+    const reach = [head, ...hands.filter(h => h.ball.visible).map(h => h.ball.position)];
+    const middle = bot.position.clone(); middle.y += .15;
+    if (cooldown <= 0 && reach.some(p => p.distanceTo(middle) < .45)) {
+      playerIsIt ? tags++ : caught++;
+      playerIsIt = !playerIsIt;
+      cooldown = 3; hop.t = 1; hop.rest = 0;
+      hands.forEach(h => h.source?.gamepad?.hapticActuators?.[0]?.pulse(1, 250));
+      drawSign();
+    }
+  } else if (!renderer.xr.isPresenting) {    // flat preview for phones
+    const a = time * .0001;
+    rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0);
+    camera.position.set(Math.sin(a)*10, 6, Math.cos(a)*10);
+    camera.lookAt(0, 1.5, 0);
+  }
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  if (renderer.xr.isPresenting) return;
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
