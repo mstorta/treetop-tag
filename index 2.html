@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Void Disc VR</title>
+<style>
+body{margin:0;overflow:hidden;background:#050614;color:#fff;font-family:system-ui,sans-serif}
+#info{position:fixed;left:0;right:0;top:0;padding:14px;text-align:center;font-size:14px;text-shadow:0 1px 6px #000}
+</style>
+</head>
+<body>
+<div id="info"><b style="font-size:22px">VOID DISC</b><br>Open in the Quest browser and press Enter VR.<br>Grip walls to push off &middot; Trigger = thruster &middot; A/X = brake &middot; B/Y = boost &middot; Grip the disc to catch and throw</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { VRButton } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/webxr/VRButton.js';
+
+const V = THREE.Vector3;
+const BLUE = 0x2fd8ff, ORANGE = 0xff8a2a, W = 7, H = 9, L = 15;
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x050614);
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, .05, 200);
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig, new THREE.HemisphereLight(0xbfd4ff, 0x221a40, 1.8));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(3, 8, 5);
+scene.add(sun);
+
+// ---------- look ----------
+{
+  const env = new THREE.Scene();
+  env.background = new THREE.Color(0x1a2048);
+  for (const [c, x, y, z] of [[0x2fd8ff,0,0,9],[0xff8a2a,0,0,-9],[0xffffff,0,9,0],[0x7a5cff,9,0,0],[0xffffff,-9,3,0]]) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(3), new THREE.MeshBasicMaterial({ color: c }));
+    m.position.set(x, y, z); env.add(m);
+  }
+  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(env, .04).texture;
+}
+function canvasTex(w, h, draw) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'));
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const glowTex = canvasTex(128, 128, g => {
+  const r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(.25, 'rgba(255,255,255,.45)'); r.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = r; g.fillRect(0, 0, 128, 128);
+});
+function glow(color, size, parent = scene, opacity = .8) {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, opacity, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  s.scale.setScalar(size);
+  parent.add(s);
+  return s;
+}
+const flat = c => new THREE.MeshBasicMaterial({ color: c });
+const metal = (c, e = 0) => new THREE.MeshStandardMaterial({ color: c, metalness: .8, roughness: .28, emissive: e });
+function add(geo, material, x = 0, y = 0, z = 0, parent = scene) {
+  const m = new THREE.Mesh(geo, material);
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+// hex panel walls, tinted by team end
+function hexTex(line, rx, ry) {
+  const t = canvasTex(256, 444, g => {
+    g.fillStyle = '#0b0f26'; g.fillRect(0, 0, 256, 444);
+    g.strokeStyle = line; g.lineWidth = 4;
+    const R = 256 / 3, hh = R * Math.sqrt(3) / 2;
+    for (let col = -1; col <= 3; col++) for (let row = -1; row <= 4; row++) {
+      const x = col * R * 1.5, y = row * hh * 2 + (col & 1 ? hh : 0);
+      g.beginPath();
+      for (let i = 0; i < 6; i++) g.lineTo(x + R * Math.cos(i * Math.PI / 3), y + R * Math.sin(i * Math.PI / 3));
+      g.closePath(); g.stroke();
+    }
+  });
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(rx, ry);
+  return t;
+}
+function panel(w, h, line, x, y, z, rx, ry, opacity = 1) {
+  const m = add(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: hexTex(line, w / 4, h / 7), transparent: opacity < 1, opacity }), x, y, z);
+  m.rotation.set(rx, ry, 0);
+}
+const CUT = 2.8;
+const LIMIT = W + H/2 - CUT;
+const ring = [[-W+CUT,0],[W-CUT,0],[W,CUT],[W,H-CUT],[W-CUT,H],[-W+CUT,H],[-W,H-CUT],[-W,CUT]];
+const strip = (w, h, d, c, x, y, z) => add(new THREE.BoxGeometry(w, h, d), flat(c), x, y, z);
+for (const [s, hex, team] of [[1, '#1c6d9a', BLUE], [-1, '#a0571f', ORANGE]]) {
+  ring.forEach(([x1, y1], i) => {
+    const [x2, y2] = ring[(i+1) % 8];
+    const wide = Math.hypot(x2-x1, y2-y1), roof = i >= 3 && i <= 5;
+    const m = add(new THREE.PlaneGeometry(wide, L), new THREE.MeshBasicMaterial({ map: hexTex(hex, wide/3.5, L/6), side: THREE.DoubleSide, transparent: i === 4, opacity: i === 4 ? .35 : 1 }), (x1+x2)/2, (y1+y2)/2, s*L/2);
+    const along = new V(x2-x1, y2-y1, 0).normalize(), depth = new V(0, 0, 1);
+    m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(along, depth, along.clone().cross(depth)));
+    strip(.1, .1, L, team, x1, y1, s*L/2);
+  });
+  const shape = new THREE.Shape(ring.map(([x, y]) => new THREE.Vector2(x, y)));
+  const cap = hexTex(hex, .28, .16);
+  add(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ map: cap, side: THREE.DoubleSide }), 0, 0, s*L);
+}
+for (let z = -L; z <= L; z += 5) {
+  const c = z > 0 ? BLUE : z < 0 ? ORANGE : 0xffffff;
+  const pts = ring.map(([x, y]) => new V(x*.995, H/2 + (y-H/2)*.995, z));
+  pts.forEach((a, i) => {
+    const b = pts[(i+1) % 8], m = strip(.09, a.distanceTo(b), .09, c, (a.x+b.x)/2, (a.y+b.y)/2, z);
+    m.quaternion.setFromUnitVectors(new V(0,1,0), b.clone().sub(a).normalize());
+    if (i % 2 === 0) glow(c, 1.1, scene, .35).position.copy(a);
+  });
+}
+// start tube behind you, with grab bars
+for (let i = 0; i < 4; i++) add(new THREE.TorusGeometry(1.5, .05, 8, 40), flat(BLUE), 0, 3.6, 8.6 + i*1.3);
+const stars = new Float32Array(1800);
+for (let i = 0; i < stars.length; i += 3) {
+  const v = new V().randomDirection().multiplyScalar(70 + Math.random() * 40);
+  stars.set([v.x, v.y, v.z], i);
+}
+const starGeo = new THREE.BufferGeometry();
+starGeo.setAttribute('position', new THREE.BufferAttribute(stars, 3));
+scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xcfe0ff, size: .5 })));
+add(new THREE.SphereGeometry(18, 32, 24), metal(0x3a2a7a, 0x120a30), -45, 45, -55);
+glow(0x7a5cff, 60, scene, .35).position.set(-45, 45, -55);
+
+// goals
+const goals = [{ z: -L + .6, c: ORANGE }, { z: L - .6, c: BLUE }];
+const rings = goals.map(g => {
+  const r = add(new THREE.TorusGeometry(1.5, .12, 12, 48), flat(g.c), 0, H/2, g.z);
+  add(new THREE.TorusGeometry(1.85, .04, 8, 6), flat(g.c), 0, 0, 0, r);
+  glow(g.c, 5.5, scene, .4).position.set(0, H/2, g.z);
+  return r;
+});
+
+// floating cover blocks
+const blocks = [];
+function block(x, y, z, w, h, d) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const m = add(geo, metal(0x39406b, 0x0a0c20), x, y, z);
+  const c = z > 0 ? BLUE : z < 0 ? ORANGE : 0xd8c8ff;
+  m.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: c })));
+  blocks.push(new THREE.Box3(new V(x-w/2, y-h/2, z-d/2), new V(x+w/2, y+h/2, z+d/2)));
+}
+for (const s of [-1, 1]) {
+  block(-3.5*s, 3, 5*s, 1.6, 1.6, 1.6);
+  block(3.5*s, 6, 6*s, 2.2, .6, 1.2);
+  block(2.8*s, 2, 9*s, .8, 3, .8);
+}
+block(0, 3.5, 8.5, 1.8, .09, .09);   // launch rail at your start
+block(-4, 6.5, 0, 1.2, 1.2, 1.2);
+block(4, 2.5, 0, 1.2, 1.2, 1.2);
+
+// ---------- disc ----------
+const disc = new THREE.Group();
+add(new THREE.CylinderGeometry(.17, .17, .055, 32), metal(0xdfe8ff, 0x303858), 0, 0, 0, disc);
+add(new THREE.TorusGeometry(.17, .025, 8, 32), flat(0x8dffb0), 0, 0, 0, disc).rotation.x = Math.PI/2;
+const discGlow = glow(0x8dffb0, .9, disc);
+scene.add(disc);
+const discVel = new V();
+let holder = null;               // a hand, a bot, or null
+
+// ---------- bots ----------
+function makeBot(color, x, y, z, role) {
+  const g = new THREE.Group();
+  const armor = metal(0xc9d2ee), dark = metal(0x252a48);
+  add(new THREE.CapsuleGeometry(.2, .28, 6, 16), armor, 0, -.12, 0, g);
+  add(new THREE.SphereGeometry(.17, 24, 16), dark, 0, .34, 0, g);
+  add(new THREE.BoxGeometry(.22, .06, .06), flat(color), 0, .36, .15, g);
+  add(new THREE.TorusGeometry(.17, .025, 8, 24), flat(color), 0, -.02, 0, g).rotation.x = Math.PI/2;
+  for (const s of [-1, 1]) {
+    add(new THREE.CapsuleGeometry(.06, .34, 4, 8), dark, s*.3, -.1, .06, g).rotation.set(-.4, 0, s*.35);
+    add(new THREE.SphereGeometry(.08, 12, 8), armor, s*.39, -.32, .15, g);
+    add(new THREE.CapsuleGeometry(.075, .4, 4, 8), armor, s*.12, -.62, -.08, g).rotation.x = .35;
+  }
+  for (const s of [-1, 1]) {
+    add(new THREE.SphereGeometry(.11, 16, 12), armor, s*.24, .08, 0, g);
+    add(new THREE.BoxGeometry(.02, .1, .14), flat(color), s*.345, .08, 0, g);
+    glow(color, .35, g).position.set(s*.12, -.95, -.2);
+  }
+  add(new THREE.CircleGeometry(.05, 16), flat(color), 0, .02, .205, g);
+  glow(color, 1.1, g, .5).position.set(0, -.1, -.3);
+  g.position.set(x, y, z);
+  scene.add(g);
+  return { g, role, vel: new V(), home: new V(x, y, z), stun: 0, wait: 0 };
+}
+const bots = [makeBot(ORANGE, 0, 4.5, -7, 'striker'), makeBot(ORANGE, 0, 4.5, -12, 'keeper'), makeBot(BLUE, 0, 4.5, 12, 'keeper'), makeBot(BLUE, 3, 4.5, 6, 'mate')];
+
+// ---------- scoreboard ----------
+const board = document.createElement('canvas');
+board.width = 1024; board.height = 256;
+const bg = board.getContext('2d');
+const boardTex = new THREE.CanvasTexture(board);
+boardTex.colorSpace = THREE.SRGBColorSpace;
+for (const s of [-1, 1]) add(new THREE.PlaneGeometry(5, 1.25), new THREE.MeshBasicMaterial({ map: boardTex, transparent: true }), 0, 7.6, s*(L-.1)).rotation.y = s > 0 ? Math.PI : 0;
+let you = 0, them = 0, banner = 'GRAB THE DISC';
+function drawBoard() {
+  bg.clearRect(0, 0, 1024, 256);
+  bg.textAlign = 'center';
+  bg.font = 'bold 150px system-ui,sans-serif';
+  bg.fillStyle = '#2fd8ff'; bg.fillText(you, 250, 160);
+  bg.fillStyle = '#ff8a2a'; bg.fillText(them, 774, 160);
+  bg.fillStyle = '#fff'; bg.fillText('-', 512, 150);
+  bg.font = 'bold 52px system-ui,sans-serif';
+  bg.fillText(banner, 512, 236);
+  boardTex.needsUpdate = true;
+}
+drawBoard();
+let pause = 0;
+function serve() {
+  holder = null;
+  disc.position.set(0, H/2, 0);
+  discVel.set(0, 0, 0);
+  bots.forEach(b => { b.g.position.copy(b.home); b.vel.set(0, 0, 0); b.stun = 0; b.wait = b.role === 'striker' ? 5 : 1.5; });
+}
+serve();
+
+// ---------- hands ----------
+const hands = [0, 1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i), ray = renderer.xr.getController(i);
+  const h = { ray, grip, source: null, anchor: null, down: false, pos: new V(), prev: new V(), vel: new V(), seen: false, recent: [] };
+  ray.addEventListener('connected', e => h.source = e.data);
+  ray.addEventListener('disconnected', () => { h.source = null; h.anchor = null; h.seen = false; if (holder === h) holder = null; });
+  h.mesh = new THREE.Group();
+  add(new THREE.BoxGeometry(.07, .035, .09), metal(0xc9d2ee), 0, 0, 0, h.mesh);
+  for (let f = 0; f < 3; f++) add(new THREE.CapsuleGeometry(.011, .045, 3, 6), metal(0x252a48), (f-1)*.024, 0, -.075, h.mesh).rotation.x = Math.PI/2;
+  add(new THREE.CapsuleGeometry(.012, .035, 3, 6), metal(0x252a48), i ? -.045 : .045, 0, -.025, h.mesh).rotation.x = Math.PI/2;
+  add(new THREE.BoxGeometry(.074, .008, .02), flat(BLUE), 0, .02, .02, h.mesh);
+  h.jet = glow(BLUE, .25, h.mesh); h.jet.position.z = .09; h.jet.visible = false;
+  grip.add(h.mesh);
+  rig.add(grip, ray);
+  return h;
+});
+
+const vel = new V(), headPos = new V();
+// uses your fastest recent swing, then bends the throw toward a goal or teammate you were roughly aiming at
+function throwDisc(h, head) {
+  const best = h.recent.reduce((a, b) => b.lengthSq() > a.lengthSq() ? b : a, new V());
+  const swing = best.length();
+  if (swing < .5) { discVel.copy(vel); return; }        // gentle let-go just drops it
+  const dir = best.clone().normalize();
+  const mate = bots.find(b => b.role === 'mate');
+  let target = null, closest = .82;                     // about 35 degrees of help
+  for (const t of [new V(0, H/2, goals[0].z), mate.g.position]) {
+    const match = t.clone().sub(disc.position).normalize().dot(dir);
+    if (match > closest) { closest = match; target = t; }
+  }
+  if (target) dir.lerp(target.clone().sub(disc.position).normalize(), .65).normalize();
+  discVel.copy(dir).multiplyScalar(THREE.MathUtils.clamp(swing * 3, 5, 16)).addScaledVector(vel, .5);
+  buzz(h, .8, 80);
+}
+const toWorld = p => p.clone().applyQuaternion(rig.quaternion).add(rig.position);
+const buzz = (h, p = .6, ms = 40) => h.source?.gamepad?.hapticActuators?.[0]?.pulse(p, ms);
+const pressed = (h, i) => !!h.source?.gamepad?.buttons[i]?.pressed;
+
+function nearSurface(p, r) {
+  if (p.x < -W + r || p.x > W - r || p.y < r || p.y > H - r || p.z < -L + r || p.z > L - r) return true;
+  if (Math.abs(p.x) + Math.abs(p.y - H/2) > LIMIT - r*1.41) return true;
+  return blocks.some(b => b.distanceToPoint(p) < r);
+}
+// keep a sphere in the arena and out of blocks, removing or bouncing velocity
+function collide(p, v, r, bounce) {
+  for (const [a, lo, hi] of [['x', -W, W], ['y', 0, H], ['z', -L, L]]) {
+    if (p[a] < lo + r) { p[a] = lo + r; if (v[a] < 0) v[a] *= -bounce; }
+    if (p[a] > hi - r) { p[a] = hi - r; if (v[a] > 0) v[a] *= -bounce; }
+  }
+  const over = Math.abs(p.x) + Math.abs(p.y - H/2) - (LIMIT - r*1.41);
+  if (over > 0) {
+    const n = new V(-Math.sign(p.x), -Math.sign(p.y - H/2), 0).normalize();
+    p.addScaledVector(n, over / 1.41);
+    const into = v.dot(n);
+    if (into < 0) v.addScaledVector(n, -(1 + bounce) * into);
+  }
+  for (const b of blocks) {
+    const c = b.clampPoint(p, new V()), d = p.distanceTo(c);
+    if (d >= r) continue;
+    let n;
+    if (d > 1e-6) n = p.clone().sub(c).divideScalar(d);
+    else {
+      let best = Infinity;
+      for (const a of ['x', 'y', 'z']) for (const [face, s] of [[b.min[a], -1], [b.max[a], 1]]) {
+        if (Math.abs(p[a] - face) < best) { best = Math.abs(p[a] - face); n = new V(); n[a] = s; c.copy(p); c[a] = face; }
+      }
+    }
+    p.copy(c).addScaledVector(n, r);
+    const into = v.dot(n);
+    if (into < 0) v.addScaledVector(n, -(1 + bounce) * into);
+  }
+}
+
+let turnReady = true, boostWait = 0;
+function movePlayer(dt, headLocal) {
+  const x = hands.find(h => h.source?.handedness === 'right')?.source.gamepad?.axes[2] || 0;
+  if (Math.abs(x) < .3) turnReady = true;
+  else if (Math.abs(x) > .7 && turnReady) {
+    turnReady = false;
+    const before = toWorld(headLocal);
+    rig.rotation.y -= Math.sign(x) * Math.PI / 4;
+    rig.position.add(before.sub(toWorld(headLocal)));
+    hands.forEach(h => { h.anchor = null; h.seen = false; });
+  }
+
+  headPos.copy(toWorld(headLocal));
+  boostWait -= dt;
+  const drag = new V(), push = new V();
+  let grabbing = 0;
+  for (const h of hands) {
+    h.jet.visible = false;
+    if (!h.source || !h.grip.visible) { h.anchor = null; h.seen = false; continue; }
+    const p = toWorld(h.grip.position);
+    // hand velocity relative to your body, plus your body's drift
+    const local = h.grip.position.clone().applyQuaternion(rig.quaternion);
+    if (h.seen) h.vel.lerp(local.clone().sub(h.prev).divideScalar(dt), .45);
+    h.prev.copy(local); h.seen = true; h.pos.copy(p);
+    h.recent.push(h.vel.clone()); if (h.recent.length > 14) h.recent.shift();
+
+    const squeeze = pressed(h, 1), fresh = squeeze && !h.down;
+    h.down = squeeze;
+    if (squeeze && !h.anchor && holder !== h && !holder?.ray && p.distanceTo(disc.position) < (fresh ? .9 : .55) && pause <= 0) {
+      if (holder?.g) holder.wait = 1.5;
+      holder = h; h.anchor = null; buzz(h, 1, 60);
+    } else if (fresh && holder !== h && nearSurface(p, .25)) { h.anchor = p.clone(); buzz(h); }
+    if (!squeeze) {
+      h.anchor = null;
+      if (holder === h) {
+        holder = null;
+        throwDisc(h, headPos);
+      }
+    }
+    if (h.anchor) { drag.add(h.anchor).sub(p); grabbing++; }
+
+    if (pressed(h, 0)) {
+      vel.addScaledVector(new V(0, 0, -1).applyQuaternion(h.ray.getWorldQuaternion(new THREE.Quaternion())), 3 * dt);
+      h.jet.visible = true;
+    }
+    if (pressed(h, 4)) vel.multiplyScalar(Math.exp(-3 * dt));
+    if (pressed(h, 5) && boostWait <= 0) {
+      boostWait = 2;
+      vel.addScaledVector(new V(0, 0, -1).applyQuaternion(h.ray.getWorldQuaternion(new THREE.Quaternion())), 5);
+      buzz(h, 1, 150);
+    }
+
+    // punching the disc or a bot
+    const speed = h.vel.length();
+    if (!squeeze && speed > 1.6) {
+      if (holder !== h && p.distanceTo(disc.position) < .3 && pause <= 0) {
+        if (holder?.g) holder.wait = 1.5;
+        holder = null;
+        discVel.copy(h.vel).multiplyScalar(1.5).add(vel);
+        buzz(h, 1, 50);
+      }
+      for (const b of bots) {
+        if (b.stun <= 0 && p.distanceTo(b.g.position.clone().add(new V(0, .34, 0))) < .28 && b.home.z < 0) {
+          b.stun = 3; b.vel.addScaledVector(h.vel, .5); buzz(h, 1, 120);
+          if (holder === b) { holder = null; discVel.set(0, 1, 0); }
+        }
+      }
+    }
+  }
+  if (grabbing) {
+    drag.divideScalar(grabbing);
+    push.copy(drag).divideScalar(dt);
+    rig.position.add(drag);
+    vel.lerp(push, .35).clampLength(0, 9);       // this becomes your launch speed
+  } else {
+    vel.clampLength(0, 9);
+    rig.position.addScaledVector(vel, dt);
+  }
+  const head = toWorld(headLocal), before = head.clone();
+  collide(head, vel, .25, .1);
+  rig.position.add(head.clone().sub(before));
+  return head;
+}
+
+function moveBot(b, dt, head) {
+  const p = b.g.position;
+  b.wait -= dt;
+  if ((b.stun -= dt) > 0) { b.g.rotation.z += dt * 8; p.addScaledVector(b.vel, dt); collide(p, b.vel, .4, .5); return; }
+  b.g.rotation.set(0, 0, 0);
+  const blue = b.home.z > 0;
+  let target, speed;
+  if (b.role === 'keeper') {
+    const near = Math.abs(disc.position.z - b.home.z) < 9;
+    target = near ? new V(THREE.MathUtils.clamp(disc.position.x, -2, 2), THREE.MathUtils.clamp(disc.position.y, 2.5, 6.5), b.home.z) : b.home;
+    speed = 2.2;
+    if (holder !== b && !holder && pause <= 0 && p.distanceTo(disc.position) < .7) {
+      discVel.set((Math.random() - .5) * 6, (Math.random() - .5) * 4, blue ? -8 : 8);
+    }
+  } else if (b.role === 'mate') {
+    if (holder === b) {
+      target = new V(0, H/2, goals[0].z);
+      speed = 2.6;
+      if (p.distanceTo(target) < 9 && b.wait <= 0) {
+        holder = null; b.wait = 3;
+        discVel.copy(target).add(new V().randomDirection().multiplyScalar(1.4)).sub(disc.position).setLength(9);
+      }
+    } else {                         // stays open for a pass
+      target = new V(Math.sin(performance.now() / 1700) * 3, 4.5, THREE.MathUtils.clamp(disc.position.z - 5, -9, 9));
+      speed = 2.6;
+      if (b.wait <= 0 && pause <= 0 && !holder && p.distanceTo(disc.position) < .9) { holder = b; b.wait = 1.2; }
+    }
+  } else if (holder === b) {
+    target = new V(0, H/2, goals[1].z);
+    speed = 2.6;
+    if (p.distanceTo(target) < 9 && b.wait <= 0) {
+      holder = null; b.wait = 2;
+      discVel.copy(target).add(new V().randomDirection().multiplyScalar(1.4)).sub(disc.position).setLength(9);
+    }
+  } else {
+    target = disc.position;
+    speed = 3;
+    if (b.wait <= 0 && pause <= 0 && !holder?.g && p.distanceTo(disc.position) < .65 && !holder) { holder = b; b.wait = .8; }
+  }
+  b.vel.lerp(target.clone().sub(p).clampLength(0, speed), Math.min(1, dt * 3));
+  p.addScaledVector(b.vel, dt);
+  collide(p, b.vel, .4, .2);
+  const face = b.role === 'striker' && holder !== b ? disc.position : head;
+  b.g.lookAt(face.x, p.y, face.z);
+}
+
+function moveDisc(dt) {
+  if (holder?.g) disc.position.copy(holder.g.position).add(new V(0, -.1, .45).applyQuaternion(holder.g.quaternion));
+  else if (holder) disc.position.copy(holder.pos);
+  else {
+    const was = disc.position.z;
+    disc.position.addScaledVector(discVel, dt);
+    discVel.multiplyScalar(Math.exp(-.12 * dt));
+    for (const [i, g] of goals.entries()) {
+      const crossed = (was - g.z) * (disc.position.z - g.z) <= 0 && was !== disc.position.z;
+      if (crossed && pause <= 0 && Math.hypot(disc.position.x, disc.position.y - H/2) < 1.4) {
+        i === 0 ? you++ : them++;
+        banner = i === 0 ? 'YOU SCORED!' : 'THEY SCORED';
+        pause = 3; drawBoard();
+        hands.forEach(h => buzz(h, 1, 300));
+      }
+    }
+    collide(disc.position, discVel, .17, .8);
+  }
+  disc.rotation.y += dt * 6;
+}
+
+function reset() {
+  rig.position.set(0, 2.6, 9); rig.rotation.set(0, 0, 0);
+  vel.set(0, 0, 0); you = them = 0; banner = 'GRAB THE DISC'; pause = 0;
+  serve(); drawBoard();
+}
+renderer.xr.addEventListener('sessionstart', () => { reset(); document.getElementById('info').hidden = true; });
+renderer.xr.addEventListener('sessionend', () => document.getElementById('info').hidden = false);
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop((time, frame) => {
+  const dt = Math.min(clock.getDelta(), 1/40);
+  const pose = frame && frame.getViewerPose(renderer.xr.getReferenceSpace());
+  if (pose && dt > 0) {
+    const t = pose.transform.position;
+    const head = movePlayer(dt, new V(t.x, t.y, t.z));
+    bots.forEach(b => moveBot(b, dt, head));
+    moveDisc(dt);
+    if (pause > 0 && (pause -= dt) <= 0) { banner = 'GO!'; serve(); drawBoard(); }
+  } else if (!renderer.xr.isPresenting) {
+    camera.position.set(Math.sin(time * .00015) * 3, 5.2, 11);
+    camera.lookAt(0, 4, -4);
+    disc.rotation.y += dt * 2;
+  }
+  rings.forEach((r, i) => r.rotation.z += dt * (i ? .3 : -.3));
+  discGlow.scale.setScalar(.8 + Math.sin(time * .006) * .15);
+  renderer.render(scene, camera);
+});
+addEventListener('resize', () => {
+  if (renderer.xr.isPresenting) return;
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
